@@ -1,0 +1,222 @@
+{
+    "_comment": "DO NOT EDIT: FILE GENERATED AUTOMATICALLY BY PTERODACTYL PANEL - PTERODACTYL.IO",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-19T10:36:43+00:00",
+    "name": "Arma 3 Antistasi (ARM64)",
+    "author": "noreply@github.com",
+    "description": "Arma 3 Ultimate Antistasi Dedicated Server with Headless Clients on ARM64 via FEX-Emu.",
+    "features": [],
+    "docker_images": {
+        "Arma 3 Antistasi ARM64": "pterodactyl-arma3-antistasi-arm64:1"
+    },
+    "file_denylist": [],
+    "startup": "FEX /usr/bin/python3 /opt/arma3/launch.py",
+    "config": {
+        "files": "{}",
+        "startup": "{\"done\": \"LAUNCHING ARMA SERVER WITH\"}",
+        "logs": "[]",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\nset -e\nmkdir -p /mnt/server/configs/profiles /mnt/server/mpmissions /mnt/server/mods /mnt/server/servermods /mnt/server/keys\nfor f in main.cfg basic.cfg preset.html; do\n  if [ ! -f \"/mnt/server/configs/$f\" ]; then\n    cp \"/opt/arma3/default_configs/$f\" \"/mnt/server/configs/$f\"\n  fi\ndone\nchown -R 988:988 /mnt/server\necho \"Arma 3 Antistasi directory initialized. Base server and Workshop mods will download on first start.\"\n",
+            "container": "pterodactyl-arma3-antistasi-arm64-installer:1",
+            "entrypoint": "/bin/bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Steam Username",
+            "description": "Steam account username for downloading Arma 3 Dedicated Server (233780) and Workshop mods (107410).",
+            "env_variable": "STEAM_USER",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:128",
+            "field_type": "text"
+        },
+        {
+            "name": "Steam Password",
+            "description": "Steam account password.",
+            "env_variable": "STEAM_PASSWORD",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:128",
+            "field_type": "text"
+        },
+        {
+            "name": "Steam Guard Code",
+            "description": "Optional one-time 2FA code for initial SteamCMD login (clear once cached).",
+            "env_variable": "STEAM_GUARD_CODE",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:32",
+            "field_type": "text"
+        },
+        {
+            "name": "Headless Clients",
+            "description": "Number of local Headless Clients to launch alongside the server.",
+            "env_variable": "HEADLESS_CLIENTS",
+            "default_value": "3",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|between:0,10",
+            "field_type": "text"
+        },
+        {
+            "name": "Headless Client Profile Pattern",
+            "description": "Profile naming pattern for Headless Clients.",
+            "env_variable": "HEADLESS_CLIENTS_PROFILE",
+            "default_value": "$profile-hc-$i",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "Server Config File",
+            "description": "Config filename inside /home/container/configs/.",
+            "env_variable": "ARMA_CONFIG",
+            "default_value": "main.cfg",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "Server Profile",
+            "description": "Arma 3 profile name.",
+            "env_variable": "ARMA_PROFILE",
+            "default_value": "antistasi_server",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "Server Binary",
+            "description": "Arma 3 server executable.",
+            "env_variable": "ARMA_BINARY",
+            "default_value": "./arma3server_x64",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "FPS Limit",
+            "description": "Server tickrate limit (-limitFPS).",
+            "env_variable": "ARMA_LIMITFPS",
+            "default_value": "60",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|between:10,200",
+            "field_type": "text"
+        },
+        {
+            "name": "Startup World",
+            "description": "Initial world (-world).",
+            "env_variable": "ARMA_WORLD",
+            "default_value": "empty",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "Extra Parameters",
+            "description": "Additional Arma 3 server CLI flags.",
+            "env_variable": "ARMA_PARAMS",
+            "default_value": "-cfg=/home/container/configs/basic.cfg -autoInit -enableHT",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:256",
+            "field_type": "text"
+        },
+        {
+            "name": "Join Password",
+            "description": "Server join password (substituted into main.cfg).",
+            "env_variable": "ARMA_PASSWORD",
+            "default_value": "changeme",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:128",
+            "field_type": "text"
+        },
+        {
+            "name": "Admin Password",
+            "description": "In-game admin password (#login).",
+            "env_variable": "ARMA_PASSWORD_ADMIN",
+            "default_value": "changeme_admin",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:128",
+            "field_type": "text"
+        },
+        {
+            "name": "Server Command Password",
+            "description": "serverCommandPassword in main.cfg.",
+            "env_variable": "ARMA_PASSWORD_COMMAND",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:128",
+            "field_type": "text"
+        },
+        {
+            "name": "Mods Preset",
+            "description": "Path or URL to Arma 3 Launcher preset.html.",
+            "env_variable": "MODS_PRESET",
+            "default_value": "/home/container/configs/preset.html",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:256",
+            "field_type": "text"
+        },
+        {
+            "name": "Load Local Mods",
+            "description": "Load mods from /home/container/mods.",
+            "env_variable": "MODS_LOCAL",
+            "default_value": "true",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:true,false",
+            "field_type": "text"
+        },
+        {
+            "name": "Clear Keys",
+            "description": "Clear /home/container/keys on startup before copying mod bikeys.",
+            "env_variable": "CLEAR_KEYS",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:true,false",
+            "field_type": "text"
+        },
+        {
+            "name": "Skip SteamCMD Install",
+            "description": "Skip base Arma 3 server download check.",
+            "env_variable": "SKIP_INSTALL",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:true,false",
+            "field_type": "text"
+        },
+        {
+            "name": "Steam Branch",
+            "description": "SteamCMD branch (-beta).",
+            "env_variable": "STEAM_BRANCH",
+            "default_value": "public",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:64",
+            "field_type": "text"
+        }
+    ]
+}

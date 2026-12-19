@@ -24,3 +24,4 @@ __pycache__/
 gm_spool/
 mods_disabled/
 /plugins/
+/pterodactyl/default_configs/

@@ -2,14 +2,17 @@
 
 A production-ready Docker containerization setup for hosting a 32-player **Antistasi Ultimate** campaign with the **CUP** (Community Upgrade Project) modset on **Chernarus Redux**, powered by [BrettMayson/Arma3Server](https://github.com/BrettMayson/Arma3Server).
 
+> **The live server runs from [`pterodactyl/`](pterodactyl/README.md)** (Pterodactyl image and egg) with the files in
+> `configs/` and the bridge in `services/gm_bridge`. The Docker Compose setup below is the earlier way to run it.
+
 ---
 
 ## Architecture & Features
 
 - **Base Image:** `ubuntu:24.04` (ARM64) running [FEX-Emu](https://fex-emu.com/) with a bundled x86_64 Debian userland; SteamCMD, the server and the Headless Clients all run as x86_64 under FEX.
 - **Architecture Support:** ARM64 (`aarch64`) hosts. Building the image needs amd64 emulation for the x86 userland stage, which `./scripts/manage.sh start` sets up automatically.
-- **Mission Framework:** [Antistasi Ultimate](https://steamcommunity.com/sharedfiles/filedetails/?id=3020755032) mod edition on Altis.
-- **Modset:** CUP Weapons, Units and Vehicles + CBA_A3.
+- **Mission Framework:** [Antistasi Ultimate](https://steamcommunity.com/sharedfiles/filedetails/?id=3020755032) mod edition on Chernarus Redux.
+- **Modset:** 57 Workshop mods in `configs/preset.html`: CUP, ACE, TFAR, Zombies and Demons and the rest.
 - **Headless Clients (HCs):** 3 containerized Headless Clients automatically connected via loopback to distribute AI garrisons, patrols, and QRFs across dedicated CPU cores.
 - **Engine Tuning:** 64-bit binary (`arma3server_x64`), 60 FPS tickrate cap, and high-throughput `basic.cfg` network tuning (2048 msgs/tick, 1 Gbps max bandwidth).
 - **Campaign Persistence:** Automated campaign state resumption (`autoLoadLastGame = 60`) with dedicated automated backup and restore scripts.
@@ -29,6 +32,8 @@ A production-ready Docker containerization setup for hosting a 32-player **Antis
 │   ├── main.cfg             # Server configuration (name, password placeholders, missions, HCs)
 │   ├── basic.cfg            # Network performance tuning for 32 players
 │   └── preset.html          # Arma 3 Launcher HTML mod preset
+├── pterodactyl/             # The live server's image, launcher and Pterodactyl egg
+├── services/                # Game Master bridge, kill feed, telemetry, voice bot
 ├── scripts/
 │   ├── manage.sh            # Main server management CLI
 │   ├── backup_campaign.sh   # Campaign save snapshot & rotation tool
@@ -95,7 +100,7 @@ This runs pre-flight checks (verifying `.env` and configuring `binfmt` on ARM64 
 
 ### 4. Follow Initial Startup & Mod Downloads
 
-On first launch, SteamCMD will download the Arma 3 server binary (~5 GB) and all 41 Workshop mods (~30 GB). You can stream live progress:
+On first launch, SteamCMD will download the Arma 3 server binary (~5 GB) and all 57 Workshop mods. You can stream live progress:
 
 ```bash
 ./scripts/manage.sh logs
@@ -114,9 +119,9 @@ Your server and all Headless Clients are live!
 
 ## Client Connection & Mod Sync
 
-Joining players can synchronize all 41 required mods in seconds:
+Joining players can synchronize all 57 required mods in seconds:
 
-1. Send the [configs/preset.html](file:///home/jcee-slave/ArmaA/configs/preset.html) file to your players.
+1. Send the [configs/preset.html](configs/preset.html) file to your players.
 2. In the official **Arma 3 Launcher**:
    - Navigate to the **Mods** tab.
    - Click **Preset** (top right) &rarr; **Import**.
@@ -193,7 +198,7 @@ sudo ufw allow 9987/udp
    #login your_secret_admin_password
    ```
 2. **First Time Campaign Initialization:**
-   - The server auto-launches into `Antistasi_Altis.Altis`.
+   - The server auto-launches into `Antistasi_chernarusredux.chernarusredux`.
    - The logged-in admin selects the rebel faction, enemy occupier faction (e.g. CUP US Army or CUP Russia), and invader faction.
    - Click **Start Campaign**.
 3. **Resuming Saved Games:**

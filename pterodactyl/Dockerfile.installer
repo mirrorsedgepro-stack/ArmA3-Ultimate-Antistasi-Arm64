@@ -1,0 +1,4 @@
+FROM pterodactyl-arma3-antistasi-arm64:1
+USER root
+ENTRYPOINT []
+CMD ["/bin/bash"]

@@ -1,28 +1,24 @@
 #!/usr/bin/env python3
-"""Build the A3GM Game Master bridge server addon into servermods/@a3gm.
+"""Pack the bridge into a3gm.pbo (the server addon @a3gm).
 
-  servermods/@a3gm/addons/a3gm.pbo   config + SQF action handlers
-  servermods/@a3gm/a3gm_x64.so       the callExtension spool reader (a3gm.c)
+  python3 bridge/build.py OUT.pbo            pack config.cpp and functions/ into OUT.pbo
+  python3 bridge/build.py --so OUT_DIR       also compile a3gm.c into OUT_DIR/a3gm_x64.so (x86_64 Linux,
+                                             in a Debian trixie amd64 container: needs Docker and QEMU binfmt)
 
-The .so is x86_64 Linux. With --compile it is rebuilt from a3gm.c in a Debian trixie amd64
-container (same libc as the server's FEX RootFS; needs QEMU binfmt, see scripts/setup_binfmt.sh).
-Loaded automatically at the next server start, like every @ folder in servermods/.
+Install: OUT.pbo goes to the server's servermods/@a3gm/addons/, a3gm_x64.so to servermods/@a3gm/.
+The server reads them at its next start.
 """
 
 import hashlib
 import os
-import shutil
 import struct
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))
 PREFIX = "a3gm"
-FILES = ["config.cpp", "functions/fn_init.sqf"]
-MOD = os.path.join(ROOT, "servermods", "@a3gm")
-SO = os.path.join(HERE, "a3gm_x64.so")
+FILES = ["config.cpp"] + sorted("functions/" + f for f in os.listdir(os.path.join(HERE, "functions")) if f.endswith(".sqf"))
 
 
 def pack_pbo(path, prefix, files):
@@ -48,31 +44,19 @@ def pack_pbo(path, prefix, files):
     os.replace(path + ".tmp", path)
 
 
-def compile_so():
-    script = (
-        "apt-get update -qq >/dev/null && apt-get install -y -qq gcc libc6-dev >/dev/null && "
-        "gcc -O2 -Wall -Wextra -shared -fPIC -fvisibility=hidden -o a3gm_x64.so a3gm.c && "
-        f"chown {os.getuid()}:{os.getgid()} a3gm_x64.so"
-    )
-    subprocess.run(
-        ["docker", "run", "--rm", "--platform", "linux/amd64", "-v", f"{HERE}:/src", "-w", "/src",
-         "debian:trixie-slim", "sh", "-c", script],
-        check=True,
-    )
-
-
-def main():
-    if "--compile" in sys.argv or not os.path.exists(SO):
-        compile_so()
-    pbo = os.path.join(MOD, "addons", "a3gm.pbo")
-    pack_pbo(pbo, PREFIX, FILES)
-    # Same for the extension: overwriting a loaded .so in place can crash the running server
-    so_dst = os.path.join(MOD, "a3gm_x64.so")
-    shutil.copy2(SO, so_dst + ".tmp")
-    os.replace(so_dst + ".tmp", so_dst)
-    print(f"wrote {os.path.relpath(pbo, ROOT)} ({os.path.getsize(pbo)} bytes)")
-    print(f"wrote {os.path.relpath(os.path.join(MOD, 'a3gm_x64.so'), ROOT)}")
+def compile_so(out_dir):
+    script = ("apt-get update -qq >/dev/null && apt-get install -y -qq gcc libc6-dev >/dev/null && "
+              "gcc -O2 -Wall -Wextra -shared -fPIC -fvisibility=hidden -o /out/a3gm_x64.so a3gm.c && "
+              f"chown {os.getuid()}:{os.getgid()} /out/a3gm_x64.so")
+    subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "-v", f"{HERE}:/src:ro", "-v", f"{os.path.abspath(out_dir)}:/out",
+                    "-w", "/src", "debian:trixie-slim", "sh", "-c", script], check=True)
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--so":
+        compile_so(sys.argv[2])
+    elif len(sys.argv) == 2 and not sys.argv[1].startswith("-"):
+        pack_pbo(sys.argv[1], PREFIX, FILES)
+        print("%s: %d files" % (sys.argv[1], len(FILES)))
+    else:
+        sys.exit(__doc__)

@@ -36,20 +36,89 @@ A3GM_fnc_target = {
     _best
 };
 
-// args: [text]
+// args: [text, who speaks (default OVERLORD)]
 A3GM_fnc_say = {
-    params [["_text", "", [""]]];
+    params [["_text", "", [""]], ["_from", "OVERLORD", [""]]];
     if (_text isEqualTo "") exitWith { [false, "empty text"] };
     // Side channel as "HQ", for each player's own side (sideChat is local, so per client).
-    private _line = format ["OVERLORD: %1", _text select [0, 400]];
+    private _line = format ["%1: %2", _from, _text select [0, 400]];
     { [[side group _x, "HQ"], _line] remoteExecCall ["sideChat", owner _x] } forEach (call A3GM_fnc_players);
     [true, "sent"]
 };
 
 // args: [kind (AMMO|MEDICAL|LAUNCHER|SUPPORT), player name or ""]
+A3GM_fnc_randomWeapons = {
+    params [["_count", 6, [0]]];
+    private _all = ("getNumber (_x >> 'scope') == 2 && {getNumber (_x >> 'type') in [1, 2, 4]}" configClasses (configFile >> "CfgWeapons")) select {
+        getText (_x >> "displayName") != "" && {getText (_x >> "model") != ""} && {count (getArray (_x >> "magazines")) > 0}
+    };
+    private _rhs = _all select { (toLower configName _x) select [0, 3] == "rhs" };
+    private _pool = if (_rhs isNotEqualTo []) then {
+        _rhs
+    } else {
+        private _vanilla = ["arifle_", "srifle_", "lmg_", "smg_", "hgun_", "launch_"];
+        private _modded = _all select {
+            private _n = toLower configName _x;
+            (_vanilla findIf { (_n select [0, count _x]) == _x }) < 0
+        };
+        if (_modded isNotEqualTo []) then { _modded } else { _all }
+    };
+    private _picked = [];
+    private _avail = +_pool;
+    while { count _picked < _count && {_avail isNotEqualTo []} } do {
+        private _idx = floor random count _avail;
+        private _cfg = _avail deleteAt _idx;
+        _picked pushBack [configName _cfg, getArray (_cfg >> "magazines")];
+    };
+    _picked
+};
+
+// A plane across _pos at a fixed altitude above the highest ground on its track, then removed. Returns the plane.
+// (BIS_fnc_ambientFlyby holds a height above the ground right below it, and flew the C-130 into a hill.)
+A3GM_fnc_flyby = {
+    params ["_pos", "_class", "_side", "_dist", "_height", "_speed"];
+    private _dir = random 360;
+    private _from = _pos getPos [_dist, _dir + 180];
+    private _alt = 0;
+    for "_d" from 0 to (2 * _dist) step 50 do { _alt = _alt max (getTerrainHeightASL (_from getPos [_d, _dir])) };
+    _alt = _alt + _height;
+    private _plane = createVehicle [_class, [_from select 0, _from select 1, _alt], [], 0, "FLY"];
+    _plane allowDamage false;
+    _plane setDir _dir;
+    _plane setPosASL [_from select 0, _from select 1, _alt];
+    private _grp = createGroup [_side, true];
+    createVehicleCrew _plane;
+    (crew _plane) joinSilent _grp;
+    { _x allowDamage false; _x setCaptive true; _x disableAI "TARGET"; _x disableAI "AUTOTARGET" } forEach crew _plane;
+    _plane setCaptive true;
+    _grp setBehaviour "CARELESS";
+    _grp setCombatMode "BLUE";
+    _grp setSpeedMode "FULL";
+    _plane flyInHeight _height;
+    _plane flyInHeightASL [_alt, _alt, _alt];
+    _plane setVelocityModelSpace [0, _speed, 0];
+    private _wp = _grp addWaypoint [_from getPos [2 * _dist + 2000, _dir], 0];
+    _wp setWaypointType "MOVE";
+    [_plane, _from, _dist] spawn {
+        params ["_plane", "_from", "_dist"];
+        private _end = time + 120;
+        private _low = 1e6;
+        waitUntil {
+            sleep 0.5;
+            if (alive _plane) then { _low = _low min ((getPosATL _plane) select 2) };
+            !alive _plane || {_plane distance2D _from > 2 * _dist} || {time > _end}
+        };
+        diag_log text format ["A3GM|diag|flyby %1: %2, %3 m flown, lowest %4 m above ground", typeOf _plane,
+            ["lost", "done"] select (alive _plane), round (_plane distance2D _from), round _low];
+        { _plane deleteVehicleCrew _x } forEach crew _plane;
+        deleteVehicle _plane;
+    };
+    _plane
+};
+
 A3GM_fnc_airdrop = {
     params [["_kind", "AMMO", [""]], ["_name", "", [""]]];
-    private _target = [_name] call A3GM_fnc_target;
+    private _target = if ((_name select [0, 1]) == "@") then { [_name] call A3GM_fnc_supportTarget } else { [_name] call A3GM_fnc_target };
     if (isNull _target) exitWith { [false, "no player to drop to"] };
     private _class = switch (toUpper _kind) do {
         case "MEDICAL": { "ACE_medicalSupplyCrate_advanced" };
@@ -57,43 +126,102 @@ A3GM_fnc_airdrop = {
         case "SUPPORT": { "Box_NATO_Support_F" };
         default { "Box_NATO_Ammo_F" };
     };
+    // ACE No Medical has no ACE crate: a support crate with vanilla medical items, never the weapons crate
+    private _vanillaMedical = toUpper _kind == "MEDICAL" && {!isClass (configFile >> "CfgVehicles" >> _class)};
+    if (_vanillaMedical) then { _class = "Box_NATO_Support_F" };
     if (!isClass (configFile >> "CfgVehicles" >> _class)) then { _class = "Box_NATO_Ammo_F" };
 
-    private _pos = _target getPos [60 + random 60, random 360];
-    _pos set [2, 200];
-    private _chute = createVehicle ["B_Parachute_02_F", _pos, [], 0, "FLY"];
-    _chute setPosATL _pos;
-    private _box = createVehicle [_class, _pos, [], 0, "CAN_COLLIDE"];
-    _box attachTo [_chute, [0, 0, -1.3]];
-    if (_class == "Box_NATO_Ammo_F") then {
-        // what the caller shoots: the NATO crate's own magazines fit none of the modded weapons
-        private _mags = [];
-        { _mags pushBackUnique _x } forEach (primaryWeaponMagazine _target + handgunMagazine _target
-            + secondaryWeaponMagazine _target + magazines _target);
-        _mags = _mags select [0, 10];
-        if (_mags isNotEqualTo []) then {
-            clearMagazineCargoGlobal _box;
-            { _box addMagazineCargoGlobal [_x, [6, 12] select (_forEachIndex == 0)] } forEach _mags;
-        };
+    // open ground 20-60 m from the caller, else (forest, town) any spot 30 m away
+    private _near = _target getPos [30, random 360];
+    private _dropPos = [getPos _target, 20, 60, 3, 0, 0.5, 0, [], [_near, _near]] call BIS_fnc_findSafePos;
+    _dropPos = [_dropPos select 0, _dropPos select 1, 0];
+    private _plane = [
+        "CUP_B_C130J_Cargo_USMC", "CUP_B_C130J_USMC", "CUP_B_C130J_Cargo_GB", "CUP_B_C130J_GB",
+        "RHS_C130J", "RHS_C130J_Cargo", "B_T_VTOL_01_infantry_F"
+    ] select { isClass (configFile >> "CfgVehicles" >> _x) } param [0, ""];
+
+    private _carrier = if (_plane == "") then { objNull } else {
+        [_dropPos, _plane, side group _target, 2500, 220, 120] call A3GM_fnc_flyby
     };
-    [_box, _chute] spawn {
-        params ["_box", "_chute"];
+
+    private _callerMags = [];
+    { _callerMags pushBackUnique _x } forEach (primaryWeaponMagazine _target + handgunMagazine _target
+        + secondaryWeaponMagazine _target + magazines _target);
+    _callerMags = _callerMags select [0, 8];
+
+    [_dropPos, _class, _carrier, _callerMags, _vanillaMedical] spawn {
+        params ["_dropPos", "_class", "_carrier", "_callerMags", "_vanillaMedical"];
+        // released as the plane passes over; a plane that's lost or late never costs the caller the crate
+        // "closest point passed" as well as "< 150 m": a lagging scheduler (busy server) skipped the 150 m
+        // window at 140 m/s, so the crate appeared after the plane was gone (2026-12-05)
+        private _latest = time + 40;
+        private _last = 1e9;
+        waitUntil {
+            sleep 0.1;
+            private _d = if (alive _carrier) then { _carrier distance2D _dropPos } else { 1e9 };
+            private _passed = _d < 150 || {_d > _last && {_d < 600}};
+            _last = _d;
+            !alive _carrier || {_passed} || {time > _latest}
+        };
+        // out of the plane's tail when it is there, else 120 m over the drop point; the chute is steered in
+        private _pos = if (alive _carrier) then { _carrier modelToWorld [0, -25, -6] } else { [_dropPos select 0, _dropPos select 1, 120] };
+        private _chute = createVehicle ["B_Parachute_02_F", _pos, [], 0, "FLY"];
+        _chute setPosATL _pos;
+        private _box = createVehicle [_class, _pos, [], 0, "CAN_COLLIDE"];
+        _box attachTo [_chute, [0, 0, -1.3]];
+        if (_vanillaMedical) then {
+            clearWeaponCargoGlobal _box;
+            clearMagazineCargoGlobal _box;
+            clearItemCargoGlobal _box;
+            clearBackpackCargoGlobal _box;
+            _box addItemCargoGlobal ["FirstAidKit", 20];
+            _box addItemCargoGlobal ["Medikit", 2];
+        };
+        if (_class == "Box_NATO_Ammo_F") then {
+            clearWeaponCargoGlobal _box;
+            clearMagazineCargoGlobal _box;
+            clearItemCargoGlobal _box;
+            clearBackpackCargoGlobal _box;
+            {
+                _x params ["_wep", "_mags"];
+                _box addWeaponCargoGlobal [_wep, 1];
+                if (_mags isNotEqualTo []) then {
+                    _box addMagazineCargoGlobal [_mags select 0, 5];
+                };
+            } forEach ([6] call A3GM_fnc_randomWeapons);
+            { _box addMagazineCargoGlobal [_x, [4, 8] select (_forEachIndex == 0)] } forEach _callerMags;
+        };
         private _timeout = time + 180;
-        waitUntil { sleep 1; isNull _chute || {((getPosATL _box) select 2) < 3} || {time > _timeout} };
+        waitUntil {
+            sleep 0.25;
+            if (!isNull _chute) then {
+                // steered: an open parachute drifts 100 m and more from the drop point
+                private _at = getPosATL _chute;
+                _chute setVelocity [
+                    -8 max (((_dropPos select 0) - (_at select 0)) / 2) min 8,
+                    -8 max (((_dropPos select 1) - (_at select 1)) / 2) min 8,
+                    (velocity _chute) select 2
+                ];
+            };
+            isNull _chute || {((getPosATL _box) select 2) < 3} || {time > _timeout}
+        };
         detach _box;
         private _p = getPosATL _box;
         _p set [2, 0];
         _box setPosATL _p;
         createVehicle ["SmokeShellGreen", _p, [], 0, "CAN_COLLIDE"];
         if (!isNull _chute) then { deleteVehicle _chute };
+        diag_log text format ["A3GM|diag|airdrop %1 %2 at %3, %4 m off the drop point, weapons %5, magazines %6, items %7", _class,
+            ["lost", "landed"] select (alive _box), mapGridPosition _box, round (_box distance2D _dropPos),
+            getWeaponCargo _box, getMagazineCargo _box, getItemCargo _box];
         sleep 1800;  // then removed once nobody is near it
         waitUntil { sleep 30; ((call A3GM_fnc_players) findIf { _x distance2D _box < 300 }) < 0 };
         deleteVehicle _box;
     };
-    [true, format ["%1 for %2 near grid %3", _class, name _target, mapGridPosition _pos]]
+    [true, format ["C-130 %1 drop for %2 near grid %3", _class, name _target, mapGridPosition _dropPos]]
 };
 
-// Who a fire mission would land on: "" if nobody, else e.g. "Frenchy within 200 m". Players, the rebel HQ and
+// Who a fire mission would land on: "" if nobody, else e.g. "Alex within 200 m". Players, the rebel HQ and
 // rebel fighters on foot.
 A3GM_fnc_friendliesNear = {
     params ["_pos", ["_players", 200], ["_others", 150]];
@@ -255,12 +383,7 @@ A3GM_fnc_airstrike = {
     private _side = if (isNull _caller) then { missionNamespace getVariable ["teamPlayer", independent] } else { side group _caller };
     private _jet = ["I_Plane_Fighter_03_dynamicLoadout_F", "I_Plane_Fighter_04_F", "B_Plane_CAS_01_dynamicLoadout_F"]
         select { isClass (configFile >> "CfgVehicles" >> _x) } param [0, ""];
-    private _dir = random 360;
-    if (_jet != "") then {
-        private _from = _pos getPos [4000, _dir + 180]; _from set [2, 250];
-        private _to = _pos getPos [4000, _dir]; _to set [2, 250];
-        [_from, _to, 250, "FULL", _jet, _side] call BIS_fnc_ambientFlyby;
-    };
+    if (_jet != "") then { [_pos, _jet, _side, 4000, 250, 180] call A3GM_fnc_flyby };
     [_pos] spawn {
         params ["_pos"];
         sleep 22;  // the jet is over the target about now
@@ -922,6 +1045,7 @@ A3GM_fnc_rebelSquad = {
     _grp selectLeader ((units _grp) select 0);
     _grp setBehaviour "AWARE";
     _grp setCombatMode "RED";
+    _grp setVariable ["acex_headless_blacklist", true, true];   // ACE's headless module leaves the group on the server
     _grp
 };
 
@@ -930,13 +1054,51 @@ A3GM_fnc_backupEscort = {
     params ["_asset", "_id", "_target", "_grp", ["_vehicles", []]];
     if (_vehicles isEqualType objNull) then { _vehicles = [_vehicles] };
     private _end = time + 900;
+    private _uid = getPlayerUID _target;
+    private _far = 0;   // checks in a row with the player out of reach on foot
+    private _dest = [0, 0, 0];   // where the squad was last sent: a new order every 10 s makes it plan again and again
     while { time < _end && {({ alive _x } count units _grp) > 0} && {!([_id] call A3GM_fnc_cancelled)} } do {
+        // a player who respawns is a new unit: follow the person, not the body
+        if (_uid != "") then { _target = (allPlayers select { getPlayerUID _x == _uid }) param [0, _target] };
+        if (!local _grp) then { _grp setGroupOwner 2 };   // the orders below only work where the group is local
         if (alive _target) then {
-            if ((leader _grp) distance2D _target > 35) then {
-                _grp setSpeedMode "FULL";
-                _grp move (_target getPos [12 + random 10, random 360]);
+            private _men = (units _grp) select { alive _x };
+            private _veh = objectParent _target;
+            private _riding = _men select { !isNull objectParent _x && {!((objectParent _x) in _vehicles)} };
+            private _dist = (leader _grp) distance2D _target;
+            if (isNull _veh) then {
+                // the player is on foot: out of any lift they took, then keep within 35 m
+                { unassignVehicle _x; [_x] orderGetIn false; [_x] allowGetIn false; moveOut _x } forEach (_riding select { isTouchingGround objectParent _x && {speed objectParent _x < 5} });
+                if (_dist > 35) then {
+                    // or the squad crawls from cover to cover and never arrives (0.7 m/s measured on the test server)
+                    { private _u = _x; { _u disableAI _x } forEach ["AUTOCOMBAT", "COVER", "SUPPRESSION"]; _u setUnitPos "UP" } forEach _men;
+                    _grp setSpeedMode "FULL";
+                    if (_dest distance2D _target > 30) then { _dest = _target getPos [12 + random 10, random 360]; _grp move _dest };
+                } else {
+                    { private _u = _x; { _u enableAI _x } forEach ["AUTOCOMBAT", "COVER", "SUPPRESSION"]; _u setUnitPos "AUTO" } forEach _men;
+                    _grp setSpeedMode "NORMAL";
+                };
             } else {
-                _grp setSpeedMode "NORMAL";
+                // the player rides: the men within 80 m take the free seats while the vehicle waits
+                // (seated directly once they stand beside it: ordered in, one man in six had boarded after two minutes)
+                if (isTouchingGround _veh && {speed _veh < 10}) then {
+                    private _seats = _veh emptyPositions "cargo";
+                    {
+                        if (_seats > 0) then { _seats = _seats - 1; _x assignAsCargo _veh; [_x] allowGetIn true; _x moveInCargo _veh };
+                    } forEach (_men select { isNull objectParent _x && {_x distance2D _veh < 25} });
+                    if (_dist > 20 && {_dest distance2D _veh > 15}) then { _dest = getPosATL _veh; _grp setSpeedMode "FULL"; _grp move _dest };
+                };
+            };
+            // left behind for 30 s (respawn, a ride without seats): rejoin behind the player once they are on the ground
+            _far = [0, _far + 1] select (_dist > 400 && {(objectParent leader _grp) isNotEqualTo _veh || {isNull _veh}});
+            if (_far >= 3 && {isTouchingGround vehicle _target} && {speed vehicle _target < 20}) then {
+                private _p = _target getPos [70 + random 30, (getDir _target) + 150 + random 60];
+                if (!surfaceIsWater _p) then {
+                    { _x setVehiclePosition [_p, [], 10, "NONE"] } forEach (_men select { isNull objectParent _x });
+                    diag_log text format ["A3GM|diag|%1 %2 squad rejoined at %3 after %4 m", _asset, _id, mapGridPosition _p, round _dist];
+                    _far = 0;
+                    _dest = [0, 0, 0];   // they stand still after the jump until ordered again
+                };
             };
         };
         sleep 10;
@@ -1105,6 +1267,15 @@ A3GM_fnc_backup = {
 // have none; enemy groups it knows about are reported for the battle net every 15 s:
 //   A3GM|uavspot|id|x|y|count|kind      kind: INF VEH APC ARMOR AIR BOAT
 // args: [id, player name]
+// A UAV terminal for the caller, unless they carry one (runs on the caller's machine: linkItem is local)
+A3GM_fnc_giveTerminal = {
+    params ["_u", "_t"];
+    [[_u, _t], {
+        params ["_u", "_t"];
+        if ((assignedItems _u) findIf { "uavterminal" in toLower _x } < 0) then { _u linkItem _t };
+    }] remoteExec ["spawn", _u];
+};
+
 A3GM_fnc_uav = {
     params [["_id", "", [""]], ["_name", "", [""]]];
     private _target = [_name] call A3GM_fnc_supportTarget;
@@ -1131,16 +1302,25 @@ A3GM_fnc_uav = {
     _wp setWaypointLoiterType "CIRCLE_L";
     _wp setWaypointLoiterRadius 600;
     private _terminal = ["I_UavTerminal", "B_UavTerminal", "O_UavTerminal"] select (([independent, west, east] find _side) max 0);
-    [[_target, _terminal], {
-        params ["_u", "_t"];
-        if ((assignedItems _u) findIf { "uavterminal" in toLower _x } < 0) then { _u linkItem _t };
-    }] remoteExec ["spawn", _target];
+    [_target, _terminal] call A3GM_fnc_giveTerminal;
     [_id, [_uav]] call A3GM_fnc_supportRegister;
+    // The loiter never ends, so a waypoint the caller adds with the UAV terminal (it goes after it) was never flown:
+    // move on to it as soon as there is one; from then on the caller's waypoints lead
+    [_id, _target, _uav, _grp, _wp select 1] spawn {
+        params ["_id", "_target", "_uav", "_grp", "_wi"];
+        while { alive _uav } do {
+            sleep 2;
+            if (currentWaypoint _grp == _wi && {count waypoints _grp > _wi + 1}) exitWith {
+                _grp setCurrentWaypoint [_grp, _wi + 1];
+                ["uav", _id, "retasked", _target, mapGridPosition (waypointPosition [_grp, _wi + 1])] call A3GM_fnc_supportLog;
+            };
+        };
+    };
     ["uav", _id, "launched", _target, format ["%1 eta %2", getText (configFile >> "CfgVehicles" >> _class >> "displayName"),
         round ((_uav distance2D _target) / 60)]] call A3GM_fnc_supportLog;
 
-    [_id, _target, _uav, _grp] spawn {
-        params ["_id", "_target", "_uav", "_grp"];
+    [_id, _target, _uav, _grp, _name, _terminal] spawn {
+        params ["_id", "_target", "_uav", "_grp", "_name", "_terminal"];
         private _center = getPos _target;
         waitUntil { sleep 3; !alive _uav || {_uav distance2D _center < 900} || {[_id] call A3GM_fnc_cancelled} };
         if (alive _uav && {!([_id] call A3GM_fnc_cancelled)}) then {
@@ -1148,6 +1328,9 @@ A3GM_fnc_uav = {
         private _hostile = call A3GM_fnc_hostileSides;
         private _end = time + 900;
         while { alive _uav && {time < _end} && {!([_id] call A3GM_fnc_cancelled)} } do {
+            // A caller who died and respawned has a new body without the terminal: give it again while the UAV flies
+            private _now = (call A3GM_fnc_players) select { name _x == _name && {alive _x} };
+            if (_now isNotEqualTo []) then { [_now select 0, _terminal] call A3GM_fnc_giveTerminal };
             // What the camera can see: within 1.5 km and not hidden by terrain or buildings (the UAV crew's own
             // knowsAbout stays at 0)
             private _eye = getPosASL _uav;
@@ -1294,6 +1477,7 @@ A3GM_fnc_weather = {
     _overcast = 0 max (_overcast min 1);
     _rain = 0 max (_rain min 1);
     _fog = 0 max (_fog min 0.5);
+    A3GM_weather_hold = time + 1800;   // the weather cycle (fn_weathercycle) keeps off for 30 minutes
     0 setOvercast _overcast;
     forceWeatherChange;
     0 setRain _rain;
@@ -1696,6 +1880,63 @@ A3GM_fnc_mafia = {
     [_sub, _arg] call A3UE_fnc_mafiaCommand
 };
 
+// UNLOCK <class> ...: weapons, magazines, items or backpacks unlimited in the arsenal, the way Antistasi unlocks them
+// (kept with the campaign from its next save). UNLOCK mags <weapon> [text]: every magazine that weapon takes (its own list
+// and its magazine wells), or only those whose ammo class contains text ("556": 5.56 mm only; wells mix in other kinds). Classes that are not loaded are named in the result and left out.
+//   A3GM|unlock|<n>|<classes>
+A3GM_fnc_unlockList = {
+    private _ok = _this select { _x isEqualType "" && {isClass (configFile >> "CfgWeapons" >> _x) || {isClass (configFile >> "CfgMagazines" >> _x)} || {isClass (configFile >> "CfgVehicles" >> _x)}} };
+    private _bad = _this - _ok;
+    { [_x] call A3A_fnc_unlockEquipment } forEach _ok;
+    diag_log text format ["A3GM|unlock|%1|%2", count _ok, (_ok joinString ",") select [0, 900]];
+    [_ok isNotEqualTo [], format ["%1 unlocked: %2%3", count _ok, (_ok joinString ",") select [0, 700],
+        if (_bad isEqualTo []) then { "" } else { format ["; not loaded: %1", (_bad joinString ",") select [0, 150]] }]]
+};
+// UNLOCK owned: every item the arsenal holds a count of is topped up to the campaign's unlock threshold (minWeaps;
+// magazines in rounds, as the arsenal counts them), then Antistasi's own unlock pass runs. What its rules keep limited
+// (guided launchers or explosives when the campaign forbids them, UAV and static backpacks, static parts, forbidden
+// items) stays limited, with that many in stock.  A3GM|unlock|owned|<n>|<classes> (one line per 25)
+A3GM_fnc_unlockOwned = {
+    if (isNil "jna_dataList" || {isNil "minWeaps"} || {isNil "A3A_fnc_arsenalManage"}) exitWith { [false, "Antistasi's arsenal is not loaded"] };
+    if (minWeaps < 0) exitWith { [false, "this campaign has unlocking switched off"] };
+    private _owned = [];
+    {
+        private _tab = _forEachIndex;
+        { if ((_x select 1) > 0) then { _owned pushBack [_tab, _x select 0, _x select 1] } } forEach _x;
+    } forEach jna_dataList;
+    if (_owned isEqualTo []) exitWith { [true, "nothing limited in the arsenal"] };
+    {
+        _x params ["_tab", "_c", "_k"];
+        private _need = minWeaps * (if (isClass (configFile >> "CfgMagazines" >> _c)) then { 1 max getNumber (configFile >> "CfgMagazines" >> _c >> "count") } else { 1 });
+        if (_k < _need) then { [_tab, _c, _need - _k] call jn_fnc_arsenal_addItem };
+    } forEach _owned;
+    [] call A3A_fnc_arsenalManage;
+    private _classes = _owned apply { _x select 1 };
+    private _now = _classes select { private _c = _x; (jna_dataList findIf { (_x findIf { (_x select 0) == _c && {(_x select 1) == -1} }) >= 0 }) >= 0 };
+    for "_i" from 0 to (count _now - 1) step 25 do {
+        diag_log text format ["A3GM|unlock|owned|%1|%2", count _now, (_now select [_i, 25]) joinString ","];
+    };
+    [true, format ["%1 items topped up to %2: %3 now unlimited, %4 kept limited by the campaign's rules", count _owned, minWeaps,
+        count _now, count _owned - count _now]]
+};
+
+A3GM_fnc_unlock = {
+    // a number (the ammo text "556" sent as a number) counts as its text
+    private _args = (_this select { _x isEqualType 0 || {_x isEqualType "" && {_x != ""}} }) apply { if (_x isEqualType 0) then { str _x } else { _x } };
+    if (_args isEqualTo []) exitWith { [false, "class names, mags <weapon>, or owned"] };
+    if (isNil "A3A_fnc_unlockEquipment") exitWith { [false, "Antistasi's arsenal is not loaded"] };
+    if (toLower (_args select 0) == "owned") exitWith { call A3GM_fnc_unlockOwned };
+    if (toLower (_args select 0) == "mags") exitWith {
+        private _w = _args param [1, ""];
+        if !(isClass (configFile >> "CfgWeapons" >> _w)) exitWith { [false, format ["no weapon class %1", _w]] };
+        private _only = toLower (_args param [2, ""]);
+        private _mags = (compatibleMagazines _w) select { _only in toLower getText (configFile >> "CfgMagazines" >> _x >> "ammo") };
+        if (_mags isEqualTo []) exitWith { [false, format ["%1 takes no magazine with '%2' in its ammo", _w, _only]] };
+        _mags call A3GM_fnc_unlockList
+    };
+    _args call A3GM_fnc_unlockList
+};
+
 A3GM_actions = createHashMapFromArray [
     ["SAY", A3GM_fnc_say],
     ["AIRDROP", A3GM_fnc_airdrop],
@@ -1721,8 +1962,20 @@ A3GM_actions = createHashMapFromArray [
     ["GRIDINFO", A3GM_fnc_gridInfo],
     ["MAPEXPORT", A3GM_fnc_mapExport],
     ["MEMBERS", A3GM_fnc_members],
-    ["MAFIA", A3GM_fnc_mafia]
+    ["MAFIA", A3GM_fnc_mafia],
+    ["UNLOCK", A3GM_fnc_unlock],
+    // fn_tune.sqf (settings, state, clock) and fn_nightscale.sqf
+    ["TUNE", A3GM_fnc_tune],
+    ["SET", A3GM_fnc_set],
+    ["RESET", A3GM_fnc_reset],
+    ["STATE", A3GM_fnc_state],
+    ["SETTIME", A3GM_fnc_setTime],
+    ["NIGHTNO", { _this call A3GM_fnc_nightNo }],
+    ["CRATE", { _this call A3GM_fnc_crateNow }],
+    ["OUTBREAK", { A3GM_night_forceOutbreak = true; [true, "an outbreak at the next check if it is night and none is running"] }]
 ];
+A3GM_horror_chance = 1 / 3;
+["horror.chance", "A3GM_horror_chance", 0, 1, "chance that a town a player enters at night has Horror Mod bodies and props"] call A3GM_fnc_tunable;
 
 // Chat relay. Each player's client sends the chat its own player types here; the sender comes
 // from remoteExecutedOwner, so a client can't post under someone else's name. One line per message:
@@ -1850,6 +2103,8 @@ A3GM_chatTrace = false; publicVariable "A3GM_chatTrace";  // true: every client 
         if (!_readyLogged && {missionNamespace getVariable ["serverInitDone", false]}) then {
             _readyLogged = true;
             call A3GM_fnc_betterRadios;
+            call A3GM_fnc_nightHorror;
+            call A3GM_fnc_startGuns;
             diag_log text "A3GM|ready";
         };
         private _raw = "a3gm" callExtension "poll";
@@ -1861,12 +2116,158 @@ A3GM_chatTrace = false; publicVariable "A3GM_chatTrace";  // true: every client 
             _action = toUpper _action;
             private _fn = A3GM_actions getOrDefault [_action, {}];
             if !(_action in A3GM_actions) then { _fn = { [false, "unknown action"] } } else {
-                if (!_readyLogged && {!(_action in _preInit)}) then {
+                // "@grid" stand-ins are tests for an empty server, where the campaign never loads
+                private _test = (_args findIf { _x isEqualType "" && {(_x select [0, 1]) == "@"} }) >= 0;
+                if (!_readyLogged && {!_test} && {!(_action in _preInit)}) then {
                     _fn = { [false, "the campaign hasn't started yet: it loads when the first player joins"] };
                 };
             };
             // each command in its own script: a script error in one (or a 15 s MISSION wait) must not stop the queue
             [_id, _action, _args, _fn] spawn _run;
+        };
+    };
+};
+
+// A new campaign starts with basic rifles and their scopes unlimited in the arsenal (owner, 2026-12-15).
+// A loaded campaign keeps what it has. Classes that are not loaded are skipped.
+A3GM_startGuns = [
+    "CUP_arifle_AK47", "CUP_arifle_AKM", "CUP_30Rnd_762x39_AK47_M", "CUP_optic_PSO_1_AK", "CUP_optic_Kobra",
+    "CUP_arifle_M4A1", "CUP_arifle_M4A1_black", "CUP_30Rnd_556x45_Stanag", "CUP_optic_ACOG", "CUP_optic_CompM2_Black"
+];
+A3GM_fnc_startGuns = {
+    if (isNil "A3A_saveData" || {(A3A_saveData getOrDefault ["startType", ""]) != "new"}) exitWith {};
+    private _have = A3GM_startGuns select { isClass (configFile >> "CfgWeapons" >> _x) || {isClass (configFile >> "CfgMagazines" >> _x)} };
+    { [_x] call A3A_fnc_unlockEquipment } forEach _have;
+    diag_log text format ["A3GM|startguns|%1 of %2", count _have, count A3GM_startGuns];
+};
+
+A3GM_fnc_nightHorror = {
+    [] spawn {
+        private _towns = ("toLower getText (_x >> 'type') in ['namecitycapital','namecity','namevillage','citycenter'] && {getText (_x >> 'Name') != ''}" configClasses (configFile >> "CfgWorlds" >> worldName >> "Names")) apply {
+            [getText (_x >> "Name"), getArray (_x >> "position")]
+        };
+        private _bloodClasses = [
+            "BloodPool_01_Large_New_F", "BloodSplatter_01_Large_New_F", "BloodTrail_01_New_F",
+            "Land_Bodybag_01_black_F", "Land_HumanSkeleton_F", "Land_HumanSkull_F"
+        ] select { isClass (configFile >> "CfgVehicles" >> _x) };
+        private _bodyClass = ["CUP_C_C_Citizen_01", "CUP_C_R_Citizen_01", "C_man_1"] select {
+            isClass (configFile >> "CfgVehicles" >> _x)
+        } param [0, "C_man_1"];
+        // Horror Mod (Workshop 1556296528) body parts, corpses and props: in one town in three that a player
+        // enters at night (owner, 2026-12-15). Not the ones made to hang or to stand against a wall.
+        // Nor the classes the mod left out of its own unit list: creating one logs "dependent on downloadable
+        // content that has been deleted". Empty without the mod. A3GM_horror_chance: the chance, for tuning and tests.
+        private _hmClasses = ("getNumber (_x >> 'scope') == 2 && {getText (_x >> 'editorCategory') == 'Horror_Mod_wl'}"
+            configClasses (configFile >> "CfgVehicles")) apply { configName _x } select {
+            private _n = toLower _x;
+            (["hanging", "chain", "rope", "testwl"] findIf { _x in _n }) < 0 && {unitAddons _x isNotEqualTo []}
+        };
+        private _uheSounds = ("(toLower configName _x) find 'uhe' >= 0" configClasses (configFile >> "CfgSounds")) apply { configName _x };
+        private _uheFns = [];
+        if (isClass (configFile >> "CfgFunctions" >> "UHE")) then {
+            {
+                {
+                    private _fnName = format ["UHE_fnc_%1", configName _x];
+                    if ((toLower _fnName) find "anxiety" >= 0 || {(toLower _fnName) find "sound" >= 0} || {(toLower _fnName) find "horror" >= 0}) then {
+                        _uheFns pushBack _fnName;
+                    };
+                } forEach ("true" configClasses _x);
+            } forEach ("true" configClasses (configFile >> "CfgFunctions" >> "UHE"));
+        };
+        private _active = createHashMap;  // townName -> [objs, nextScareTime]
+        private _cleanupTown = {
+            params ["_objs"];
+            { if (!isNull _x) then { deleteVehicle _x } } forEach _objs;
+        };
+        while { true } do {
+            sleep 15;
+            private _isNight = sunOrMoon < 0.35;
+            if (!_isNight) then {
+                if (count _active > 0) then {
+                    { [(_y select 0)] call _cleanupTown } forEach _active;
+                    _active = createHashMap;
+                };
+            } else {
+                private _players = call A3GM_fnc_players;
+                // Clean up towns players left (> 450m)
+                private _drop = [];
+                {
+                    private _tName = _x;
+                    private _idx = _towns findIf { (_x select 0) == _tName };
+                    private _tPos = if (_idx >= 0) then { (_towns select _idx) select 1 } else { [0,0,0] };
+                    if ((_players findIf { _x distance2D _tPos < 450 }) < 0) then {
+                        [(_y select 0)] call _cleanupTown;
+                        _drop pushBack _tName;
+                    };
+                } forEach _active;
+                { _active deleteAt _x } forEach _drop;
+
+                // Populate towns players enter (< 300m) and trigger UHE effects
+                {
+                    _x params ["_tName", "_tPos"];
+                    private _nearPlayers = _players select { _x distance2D _tPos < 300 };
+                    if (_nearPlayers isNotEqualTo []) then {
+                        if !(_tName in _active) then {
+                            private _objs = [];
+                            private _grp = createGroup [civilian, true];
+                            private _count = 4 + floor random 3;
+                            for "_i" from 1 to _count do {
+                                private _p = [_tPos, 15, 140, 2, 0, 0.4, 0] call BIS_fnc_findSafePos;
+                                if (count _p >= 2) then {
+                                    _p set [2, 0];
+                                    private _body = _grp createUnit [_bodyClass, _p, [], 0, "NONE"];
+                                    _body setDir random 360;
+                                    _body allowDamage false;
+                                    _body setDamage 1;
+                                    _objs pushBack _body;
+                                    [_body] spawn {
+                                        params ["_b"];
+                                        sleep 3;
+                                        if (!isNull _b) then { _b enableSimulationGlobal false };
+                                    };
+                                    if (_bloodClasses isNotEqualTo []) then {
+                                        private _bCls = selectRandom _bloodClasses;
+                                        private _decal = createVehicle [_bCls, _p getPos [random 1.5, random 360], [], 0, "CAN_COLLIDE"];
+                                        _decal setDir random 360;
+                                        _objs pushBack _decal;
+                                    };
+                                };
+                            };
+                            if (_hmClasses isNotEqualTo [] && {random 1 < A3GM_horror_chance}) then {
+                                private _made = 0;
+                                for "_i" from 1 to (5 + floor random 4) do {
+                                    private _p = [_tPos, 10, 140, 1, 0, 0.4, 0] call BIS_fnc_findSafePos;
+                                    if (count _p == 2) then {  // three numbers = nothing found (the map centre)
+                                        private _prop = createVehicle [selectRandom _hmClasses, _p, [], 0, "CAN_COLLIDE"];
+                                        _prop setDir random 360;
+                                        _objs pushBack _prop;
+                                        _made = _made + 1;
+                                    };
+                                };
+                                diag_log text format ["A3GM|horror|horror mod|%1 props in %2", _made, _tName];
+                            };
+                            _active set [_tName, [_objs, time + 20 + random 25]];
+                            diag_log text format ["A3GM|horror|spawned %1 gore props in %2", count _objs, _tName];
+                        };
+                        private _entry = _active get _tName;
+                        if (time >= (_entry select 1)) then {
+                            _entry set [1, time + 45 + random 45];
+                            private _p = selectRandom _nearPlayers;
+                            if (_uheSounds isNotEqualTo []) then {
+                                [selectRandom _uheSounds] remoteExec ["playSound", _p];
+                            };
+                            if (_uheFns isNotEqualTo []) then {
+                                private _fn = selectRandom _uheFns;
+                                // anxiety only on half of its picks: about every 4 min in a town was too often (owner, 2026-12-15)
+                                if !("anxiety" in toLower _fn && {random 1 < 0.5}) then {
+                                    [_p] remoteExec [_fn, _p];
+                                    diag_log text format ["A3GM|horror|scare|%1|%2", _fn, name _p];
+                                };
+                            };
+                        };
+                    };
+                } forEach _towns;
+            };
         };
     };
 };
