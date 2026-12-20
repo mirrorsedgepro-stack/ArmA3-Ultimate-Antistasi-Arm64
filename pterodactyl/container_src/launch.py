@@ -160,10 +160,12 @@ if clients != 0:
             hc_name, ARMA_DIR, hc_name
         )
         print("LAUNCHING ARMA CLIENT {} WITH".format(i), client_launch + hc_args, flush=True)
-        # Staggered: three HCs connecting in the same second raced on Arma3.cfg and the server handshake
+        # Staggered: three HCs connecting in the same second raced on Arma3.cfg and the server handshake.
+        # The first waits too: it loads as fast as the server, and one that connects before the mission has
+        # started is dropped ("Error verifying client data") and can hang for ten minutes.
         subprocess.Popen(
             "sleep {}; while true; do {}; echo \"HC {} exited with code $?, relaunching in 15s\"; sleep 15; done".format(
-                i * 30, client_launch + hc_password + hc_args, i
+                45 + i * 30, client_launch + hc_password + hc_args, i
             ),
             shell=True,
         )
@@ -176,12 +178,18 @@ servermods_dir = os.path.join(ARMA_DIR, "servermods")
 if os.path.exists(servermods_dir):
     launch += mod_param("serverMod", local.mods("servermods"))
 
+# The campaign is one file that the server overwrites: keep the last 30 versions it was started from
+local.archive_safely(os.path.join(ARMA_DIR, "configs/profiles/home", arma_profile, f"{arma_profile}.vars.Arma3Profile"),
+                     os.path.join(ARMA_DIR, "configs/backups"), 30)
+
 print("LAUNCHING ARMA SERVER WITH", launch, flush=True)
-# OVERLORD follows the server's console from the shared folder (one file per run, the last one kept).
+# OVERLORD follows the server's console from the shared folder (one file per run: the last one is arma.log.1,
+# the last 40 are in logs/).
 # tee -i: on ^C the server must be able to log its shutdown.
 if os.access("/gm_spool", os.W_OK):
     log = "/gm_spool/arma.log"
     if os.path.exists(log):
+        local.archive_safely(log, "/gm_spool/logs", 40)
         os.replace(log, log + ".1")
     launch = shlex.join(["bash", "-o", "pipefail", "-c", f"{launch} 2>&1 | tee -i {log}"])
 
